@@ -367,6 +367,8 @@ gateway:
     paused_left: "\n⚠️ {count} mensagem(ns) enviada(s) enquanto a conversa anterior estava pausada continuam salvas na conversa anterior, sem resposta. Para executá-las: /resume {session_id} e depois {discard}."
   restart:
     in_progress: "⏳ O reinício do gateway já está em curso..."
+    command_received: "Comando do gateway recebido."
+    restarted_neutral: "♻ Gateway reiniciado."
     restarting: "♻ A reiniciar o gateway. Se não fores notificado em 60 segundos, reinicia a partir da consola com `hermes gateway restart`."
   resume:
     db_unavailable: "Base de dados de sessões indisponível."

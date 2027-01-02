@@ -367,6 +367,8 @@ gateway:
     paused_left: "\n⚠️ 上一个对话暂停期间你发送的 {count} 条消息仍保存在上一个对话中，尚未回复。要运行它们：/resume {session_id}，然后 {discard}。"
   restart:
     in_progress: "⏳ 网关重启已在进行中……"
+    command_received: "已收到网关命令。"
+    restarted_neutral: "♻ 网关已重启。"
     restarting: "♻ 正在重启网关。如果 60 秒内没有收到通知，请在控制台运行 `hermes gateway restart` 重启。"
   resume:
     db_unavailable: "会话数据库不可用。"

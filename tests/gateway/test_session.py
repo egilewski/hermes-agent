@@ -18,6 +18,7 @@ from gateway.session import (
     build_session_context_prompt,
     build_session_key,
     canonical_whatsapp_identifier,
+    is_shared_audience,
 )
 from persistence.conversation.lineage import CompressionChild
 from persistence.conversation.messages import NewMessage, ReplaceMode
@@ -30,6 +31,32 @@ from tests.gateway.fixtures.storage_handles import close_storage_handles, storag
 # canonical_whatsapp_identifier.  Keep the tests referencing the old name
 # working without duplicating the suite.
 normalize_whatsapp_identifier = canonical_whatsapp_identifier
+
+
+@pytest.mark.parametrize("chat_type", ["group", "channel", "thread", "forum", ""])
+def test_restart_audience_unknown_and_shared_types_are_not_private(chat_type):
+    source = SessionSource(
+        platform=Platform.TELEGRAM,
+        chat_id="-100",
+        chat_type=chat_type,
+        user_id="u1",
+    )
+    assert is_shared_audience(source) is True
+
+
+@pytest.mark.parametrize(
+    "platform,chat_type",
+    [(Platform.TELEGRAM, "dm"), (Platform.DISCORD, "private"),
+     (Platform.SLACK, "dm"), (Platform.LOCAL, "group")],
+)
+def test_restart_audience_direct_and_local_types_are_not_shared(platform, chat_type):
+    source = SessionSource(platform=platform, chat_id="42", chat_type=chat_type, user_id="u1")
+    assert is_shared_audience(source) is False
+
+
+def test_restart_audience_broadcast_dm_platform_is_shared():
+    source = SessionSource(platform=Platform("ntfy"), chat_id="topic", chat_type="dm", user_id="topic")
+    assert is_shared_audience(source) is True
 
 
 class TestSessionSourceRoundtrip:

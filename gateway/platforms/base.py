@@ -25,6 +25,7 @@ from gateway.platforms.base_log_safety import _log_safe_path, describe_proxy_err
 from gateway.platforms.base_image_sniff import _looks_like_image
 from gateway.platforms.base_media_flags import delete_spans, listed_media_tags, media_link_spans, pad_inline_flags
 from gateway.platforms.base_kanban_media import _kanban_attachment_roots, _kanban_board_db_paths
+from gateway.platforms.private_reply import EphemeralReply, PrivateReply, send_private_reply_or_fallback
 from gateway.restart_phrases import RESTART_PHRASES
 from gateway.run_plugin_rewire import snapshot_platform_factories, wire_platform_handlers
 from gateway.runtime_footer import footer_onto_photo_caption, send_footer_unless_captioned
@@ -1589,24 +1590,6 @@ def is_chat_level_not_found(exc: Optional[BaseException] = None, error_text: str
             and _any_in(blob, *_CHAT_LEVEL_NOT_FOUND_SUBSTRINGS))
 
 
-class EphemeralReply(str):
-    """System-notice reply that auto-deletes after ``ttl_seconds`` on platforms implementing
-    ``delete_message`` (others leave it). ``None`` ttl uses ``display.ephemeral_system_ttl``
-    (``0`` disables globally). Subclassing ``str`` keeps it transparent to everything that
-    treats handler results as text; ``isinstance`` lets the send path schedule deletion."""
-    ttl_seconds: Optional[int]
-
-    def __new__(cls, text: str, ttl_seconds: Optional[int] = None):
-        instance = super().__new__(cls, text)
-        instance.ttl_seconds = ttl_seconds
-        return instance
-
-    @property
-    def text(self) -> str:
-        """The underlying text (explicit form of ``str(reply)``)."""
-        return str.__str__(self)
-
-
 def merge_pending_message_event(pending_messages: dict[str, MessageEvent], session_key: str,
                                 event: MessageEvent, *, merge_text: bool = False) -> None:
     """Store or merge a pending event: photo bursts/albums merge into the queued event so the next
@@ -2705,6 +2688,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, GroupAccessGrants, ABC):
         """Send a notice privately when the platform supports it; default is a normal send."""
         return await self.send(chat_id=chat_id, content=content, reply_to=reply_to, metadata=metadata)
 
+    _send_private_reply_or_fallback = send_private_reply_or_fallback
+
     async def send_typing(self, chat_id: str, metadata=None) -> None:
         """Send a typing indicator; ``metadata`` carries platform context (Slack thread_id)."""
 
@@ -3325,11 +3310,18 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, GroupAccessGrants, ABC):
             raise RuntimeError("Message handler unavailable")
         thread_meta = _thread_metadata_for_event(event)
         response = await handler(event)
+        private_response = response if isinstance(response, PrivateReply) else None
         text, eph_ttl = self._unwrap_ephemeral(response)
         if not text:
             return
         if log_cmd is not None:
             logger.info("[%s] Sending command '/%s' response (%d chars) to %s", self.name, log_cmd, len(text), event.source.chat_id)
+        if private_response is not None:
+            await send_private_reply_or_fallback(
+                self,
+                event, private_response, reply_to=_reply_anchor_for_event(event),
+                metadata=_mark_notify_metadata(thread_meta))
+            return
         result = await self._send_with_retry(chat_id=event.source.chat_id, content=text, reply_to=_reply_anchor_for_event(event), metadata=_mark_notify_metadata(thread_meta))
         if eph_ttl > 0 and result.success and result.message_id:
             self._schedule_ephemeral_delete(event.source.chat_id, result.message_id, eph_ttl)
@@ -4220,6 +4212,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, GroupAccessGrants, ABC):
             event._turn_marker_handoff = self.gateway_runner is not None  # it can release the marker
             response = await handler(event)
             generation = getattr(interrupt_event, "_hermes_run_generation", None)
+            private_response = response if isinstance(response, PrivateReply) else None
             # A muted diagnostic wake ran for the session; its reply is not presented. The
             # policy read binds the routed profile; delivery itself stays in the launch scope.
             with self._media_delivery_scope(event.source):
@@ -4232,6 +4225,13 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, GroupAccessGrants, ABC):
             if response and interrupt_event.is_set() and session_key in self._pending_messages:
                 logger.info("[%s] Suppressing stale response for interrupted session %s", self.name,
                             session_key)
+                response = None
+            if response and private_response is not None:
+                result = await send_private_reply_or_fallback(
+                    self,
+                    event, private_response, reply_to=_reply_anchor_for_event(event),
+                    metadata=_mark_notify_metadata(_thread_metadata))
+                _record_delivery(result)
                 response = None
             voice_only = event.voice_reply_consumed and not event.voice_text_mirror  # attachments only
             if not response:

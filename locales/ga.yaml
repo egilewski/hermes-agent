@@ -367,6 +367,8 @@ gateway:
     paused_left: "\n⚠️ Tá {count} teachtaireacht a sheol tú agus an comhrá roimhe ar sos fós sábháilte ar an gcomhrá roimhe, gan freagra. Chun iad a rith: /resume {session_id}, ansin {discard}."
   restart:
     in_progress: "⏳ Tá atosú gateway ar siúl cheana féin..."
+    command_received: "Fuarthas ordú an gheata."
+    restarted_neutral: "♻ Atosaíodh an gateway."
     restarting: "♻ Ag atosú gateway. Mura gcuirfear in iúl duit laistigh de 60 soicind, atosaigh ón gconsól le `hermes gateway restart`."
   resume:
     db_unavailable: "Níl bunachar sonraí na seisiún ar fáil."

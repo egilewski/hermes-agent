@@ -25,7 +25,9 @@ from typing import Optional
 
 from agent.i18n import t
 from gateway.config import Platform
+from gateway.platforms.private_reply import supports_private_notice_delivery
 from gateway.run_shutdown import _send_error, _send_failed
+from gateway.session import SessionSource, is_shared_audience
 
 logger = logging.getLogger("gateway.run")
 
@@ -120,10 +122,24 @@ class GatewayRestartNoticeMixin:
             for field in ("user_id", "scope_id"):
                 if data.get(field):
                     metadata[field] = str(data[field])
-        result = await transport.send(
-            platform, str(chat_id), t("gateway.startup.restarted"),
-            metadata=_non_conversational_metadata(metadata, platform=platform),
-        )
+        source = SessionSource.from_dict({**data, "chat_type": data.get("chat_type") or ""})
+        metadata = _non_conversational_metadata(metadata, platform=platform)
+        private_text = t("gateway.startup.restarted")
+        result = None
+        if is_shared_audience(source):
+            if source.user_id and supports_private_notice_delivery(transport.adapter, source):
+                try:
+                    result = await transport.adapter.send_private_notice(
+                        chat_id=str(chat_id), user_id=source.user_id, content=private_text,
+                        metadata=metadata)
+                except Exception:
+                    logger.warning(
+                        "Private restart notification failed; using neutral fallback", exc_info=True)
+            if not getattr(result, "success", False):
+                result = await transport.send(
+                    platform, str(chat_id), t("gateway.restart.restarted_neutral"), metadata=metadata)
+        else:
+            result = await transport.send(platform, str(chat_id), private_text, metadata=metadata)
         # adapter.send() catches provider errors (e.g. "Chat not found") and returns
         # SendResult(success=False) rather than raising, so inspect the result before claiming success.
         if _send_failed(result):

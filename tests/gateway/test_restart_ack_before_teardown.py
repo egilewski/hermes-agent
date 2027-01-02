@@ -5,6 +5,7 @@ gateway; on a real Bot API round trip the adapter disconnected first and the use
 """
 
 import asyncio
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -131,3 +132,34 @@ async def test_undelivered_timeout_falls_back_to_the_reply(monkeypatch, tmp_path
 
     assert order == ["restart"]
     assert result and "Restarting" in result
+
+
+@pytest.mark.asyncio
+async def test_idle_shared_restart_ack_uses_private_notice_before_teardown(monkeypatch, tmp_path):
+    started, answered = asyncio.Event(), asyncio.Event()
+    private = []
+
+    async def send_private_notice(chat_id, user_id, content, **kwargs):
+        private.append((chat_id, user_id, content))
+        started.set()
+        await answered.wait()
+        return SendResult(success=True, message_id="private")
+
+    runner, order = _idle_restart(monkeypatch, tmp_path, AsyncMock())
+    adapter = runner.adapters[runner._delivery_adapter_for(make_restart_source()).platform]
+    adapter.send_private_notice = send_private_notice
+    source = make_restart_source(chat_id="-100", chat_type="group")
+    event = MessageEvent(text="/restart", message_type=MessageType.TEXT, source=source, message_id="m1")
+
+    task = asyncio.create_task(runner._handle_message(event))
+    await asyncio.wait_for(started.wait(), timeout=5)
+    await asyncio.sleep(0)
+    assert order == []
+    adapter.send.assert_not_awaited()
+    answered.set()
+    result = await asyncio.wait_for(task, timeout=5)
+    assert order == ["restart"]
+    assert len(private) == 1 and "Restarting" in private[0][2]
+    assert private[0][:2] == ("-100", "u1")
+    adapter.send.assert_not_awaited()
+    assert not result

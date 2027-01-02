@@ -370,6 +370,8 @@ gateway:
     paused_left: "\n⚠️ {count} üzenet, amelyet az előző beszélgetés szüneteltetése alatt küldtél, még az előző beszélgetésben van mentve, megválaszolatlanul. A futtatásukhoz: /resume {session_id}, majd {discard}."
   restart:
     in_progress: "⏳ Az átjáró újraindítása már folyamatban van..."
+    command_received: "A gateway-parancs fogadva."
+    restarted_neutral: "♻ A gateway újraindult."
     restarting: "♻ Átjáró újraindítása. Ha 60 másodpercen belül nem kapsz értesítést, indítsd újra a konzolból a `hermes gateway restart` paranccsal."
   resume:
     db_unavailable: "A munkamenet-adatbázis nem érhető el."

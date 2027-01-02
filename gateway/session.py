@@ -183,6 +183,20 @@ class SessionSource:
         )
 
 
+def is_shared_audience(source: Optional[SessionSource]) -> bool:
+    """Return whether a reply can be seen by someone beyond the requester.
+
+    Unknown chat types fail closed as shared. The local terminal is a private
+    viewer even though it is represented by a ``SessionSource``.
+    """
+    if source is None or source.platform == Platform.LOCAL:
+        return False
+    # Keep restart routing on the same predicate used by slash-access policy;
+    # that rule knows about shared-session markers and broadcast-DM transports.
+    from gateway.slash_access import is_private_chat
+    return not is_private_chat(source)
+
+
 @dataclass
 class SessionContext:
     """Full session context for dynamic system prompt injection."""

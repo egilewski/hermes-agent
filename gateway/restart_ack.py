@@ -6,12 +6,12 @@ import asyncio
 import logging
 
 from gateway.config import Platform
-from gateway.platforms.base import BasePlatformAdapter, _mark_notify_metadata
+from gateway.platforms.base import BasePlatformAdapter, PrivateReply, _mark_notify_metadata
 
 logger = logging.getLogger(__name__)
 
 
-async def send_restart_ack(runner, adapter, event, ack: str) -> bool:
+async def send_restart_ack(runner, adapter, event, ack: str | PrivateReply) -> bool:
     """Send ``ack`` to the requester now and wait for the platform's answer; False = not delivered
     (the caller then returns it through the ordinary reply path). Uses the ordinary command reply's
     anchor and routing metadata (Slack workspace, Telegram topic lane, notify)."""
@@ -19,8 +19,14 @@ async def send_restart_ack(runner, adapter, event, ack: str) -> bool:
         return False  # a LOCAL send is a no-op: the viewer reads the RETURNED reply (final_response)
     metadata = _mark_notify_metadata(runner._reply_metadata(event))
     try:
-        result = await asyncio.wait_for(adapter.send(
-            event.source.chat_id, ack, reply_to=runner._reply_anchor_for_event(event), metadata=metadata), timeout=10)
+        reply_to = runner._reply_anchor_for_event(event)
+        if isinstance(ack, PrivateReply):
+            result = await asyncio.wait_for(
+                adapter._send_private_reply_or_fallback(
+                    event, ack, reply_to=reply_to, metadata=metadata), timeout=10)
+        else:
+            result = await asyncio.wait_for(
+                adapter.send(event.source.chat_id, ack, reply_to=reply_to, metadata=metadata), timeout=10)
     except Exception:  # any adapter failure: the reply path is the fallback, never a lost /restart
         logger.warning("Could not send the /restart acknowledgement before shutdown", exc_info=True)
         return False

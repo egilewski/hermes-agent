@@ -21,6 +21,7 @@ import pytest
 import gateway.run as gateway_run
 from gateway import restart_launch
 from gateway.platforms.event import MessageEvent, MessageType
+from gateway.platforms.base import PrivateReply
 from gateway.run_shutdown import GatewayShutdownMixin
 from hermes_cli._launchers import live_restart_runtime
 from tests.gateway.restart_test_helpers import (
@@ -136,6 +137,7 @@ async def test_restart_command_aborts_before_markers_when_no_launcher_can_be_pla
 
     result = await runner._handle_restart_command(event)
 
+    assert isinstance(result, PrivateReply)
     assert "not started" in result
     assert "gateway restart" in result
     runner.request_restart.assert_not_called()

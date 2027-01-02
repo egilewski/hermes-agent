@@ -6,11 +6,13 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from agent.i18n import t
 import gateway.run as gateway_run
 from gateway.config import HomeChannel, Platform, PlatformConfig
-from gateway.platforms.base import SendResult
+from gateway.platforms.base import PrivateReply, SendResult
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import build_session_key
+from gateway.slash_commands import _restart_notify_payload
 from tests.gateway.restart_test_helpers import (
     make_restart_runner,
     make_restart_source,
@@ -44,6 +46,7 @@ async def test_restart_command_writes_notify_file(tmp_path, monkeypatch):
     assert data["platform"] == "telegram"
     assert data["chat_id"] == "42"
     assert data["chat_type"] == "dm"
+    assert data["user_id"] == "u1"
     assert data["message_id"] == "m1"
     assert "thread_id" not in data  # no thread → omitted
 
@@ -268,6 +271,31 @@ async def test_relay_restart_notification_uses_logical_platform_and_owner(tmp_pa
 
 
 @pytest.mark.asyncio
+async def test_shared_relay_restart_notification_uses_neutral_localized_completion(tmp_path, monkeypatch):
+    monkeypatch.setattr(gateway_run, "_hermes_home", tmp_path)
+    (tmp_path / ".restart_notify.json").write_text(json.dumps({
+        "platform": "slack", "chat_id": "C123", "chat_type": "channel",
+        "user_id": "U123", "scope_id": "T123", "delivered_via_upstream_relay": True,
+    }))
+
+    runner, _native = make_restart_runner()
+    relay = MagicMock()
+    relay.fronts_platform.side_effect = lambda platform: platform == Platform.SLACK
+    relay.send_for_platform = AsyncMock(return_value=SendResult(success=True, message_id="restart"))
+    runner.adapters = {Platform.RELAY: relay}
+    runner.config.platforms = {
+        Platform.RELAY: PlatformConfig(enabled=True), Platform.SLACK: PlatformConfig(enabled=False),
+    }
+
+    assert await runner._send_restart_notification() == ("slack", "C123", None)
+    relay.send_for_platform.assert_awaited_once()
+    assert relay.send_for_platform.await_args.args[2] == t("gateway.restart.restarted_neutral")
+    metadata = relay.send_for_platform.await_args.kwargs["metadata"]
+    assert metadata["user_id"] == "U123"
+    assert metadata["scope_id"] == "T123"
+
+
+@pytest.mark.asyncio
 async def test_send_restart_notification_logs_warning_on_sendresult_failure(
     tmp_path, monkeypatch, caplog
 ):
@@ -300,6 +328,127 @@ async def test_send_restart_notification_logs_warning_on_sendresult_failure(
     assert delivered_target is None
     # Still cleans up.
     assert not notify_path.exists()
+
+
+@pytest.mark.asyncio
+async def test_shared_restart_completion_uses_private_notice_when_supported(tmp_path, monkeypatch):
+    monkeypatch.setattr(gateway_run, "_hermes_home", tmp_path)
+    (tmp_path / ".restart_notify.json").write_text(json.dumps({
+        "platform": "telegram", "chat_id": "-100", "chat_type": "group", "user_id": "owner-1",
+    }))
+    runner, adapter = make_restart_runner()
+    adapter.send = AsyncMock(return_value=SendResult(success=True, message_id="public"))
+    adapter.send_private_notice = AsyncMock(return_value=SendResult(success=True, message_id="private"))
+
+    assert await runner._send_restart_notification() == ("telegram", "-100", None)
+    adapter.send_private_notice.assert_awaited_once()
+    assert adapter.send_private_notice.await_args.kwargs["chat_id"] == "-100"
+    assert adapter.send_private_notice.await_args.kwargs["user_id"] == "owner-1"
+    assert adapter.send_private_notice.await_args.kwargs["content"] == t("gateway.startup.restarted")
+    adapter.send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_shared_restart_completion_falls_back_to_localized_neutral_notice(tmp_path, monkeypatch):
+    monkeypatch.setattr(gateway_run, "_hermes_home", tmp_path)
+    (tmp_path / ".restart_notify.json").write_text(json.dumps({
+        "platform": "telegram", "chat_id": "-100", "chat_type": "group", "user_id": "owner-1",
+    }))
+    runner, adapter = make_restart_runner()
+    adapter.send_private_notice = AsyncMock(side_effect=RuntimeError("private path down"))
+    adapter.send = AsyncMock(return_value=SendResult(success=True, message_id="public"))
+
+    assert await runner._send_restart_notification() == ("telegram", "-100", None)
+    adapter.send_private_notice.assert_awaited_once()
+    adapter.send.assert_awaited_once()
+    public_text = adapter.send.await_args.args[1]
+    assert public_text == t("gateway.restart.restarted_neutral")
+
+
+@pytest.mark.asyncio
+async def test_broadcast_dm_restart_completion_never_uses_private_text(tmp_path, monkeypatch):
+    monkeypatch.setattr(gateway_run, "_hermes_home", tmp_path)
+    (tmp_path / ".restart_notify.json").write_text(json.dumps({
+        "platform": "ntfy", "chat_id": "topic", "chat_type": "dm", "user_id": "topic",
+    }))
+    runner, adapter = make_restart_runner()
+    ntfy = Platform("ntfy")
+    adapter.platform = ntfy
+    runner.adapters = {ntfy: adapter}
+    runner.config.platforms = {ntfy: PlatformConfig(enabled=True, token="***")}
+    adapter.send_private_notice = AsyncMock(return_value=SendResult(success=True, message_id="private"))
+    adapter.send = AsyncMock(return_value=SendResult(success=True, message_id="public"))
+
+    assert await runner._send_restart_notification() == ("ntfy", "topic", None)
+    adapter.send_private_notice.assert_not_awaited()
+    adapter.send.assert_awaited_once()
+    assert adapter.send.await_args.args[1] == t("gateway.restart.restarted_neutral")
+
+
+def test_restart_marker_preserves_shared_dm_audience_without_unneeded_name():
+    source = make_restart_source(chat_id="shared-dm", chat_type="dm")
+    source.shared_session = True
+    event = MessageEvent(text="/restart", source=source, message_id="m-shared")
+
+    marker = _restart_notify_payload(event)
+
+    assert marker["user_id"] == "u1"
+    assert marker["shared_session"] is True
+    assert "user_name" not in marker
+
+
+@pytest.mark.asyncio
+async def test_shared_dm_restart_completion_uses_neutral_public_text(tmp_path, monkeypatch):
+    monkeypatch.setattr(gateway_run, "_hermes_home", tmp_path)
+    (tmp_path / ".restart_notify.json").write_text(json.dumps({
+        "platform": "telegram", "chat_id": "shared-dm", "chat_type": "dm",
+        "user_id": "owner-1", "shared_session": True,
+    }))
+    runner, adapter = make_restart_runner()
+    adapter.send = AsyncMock(return_value=SendResult(success=True, message_id="public"))
+
+    assert await runner._send_restart_notification() == ("telegram", "shared-dm", None)
+    assert adapter.send.await_args.args[1] == t("gateway.restart.restarted_neutral")
+
+
+@pytest.mark.parametrize("path", ["inline", "background"])
+@pytest.mark.asyncio
+async def test_private_restart_reply_routes_before_inline_or_background_text(path, monkeypatch):
+    _runner, adapter = make_restart_runner()
+    source = make_restart_source(chat_id="-100", chat_type="group")
+    event = MessageEvent(text="/restart", source=source, message_id="request-1")
+    content = "private restart state: draining active agents"
+    adapter.set_message_handler(AsyncMock(return_value=PrivateReply(content)))
+    adapter.send_private_notice = AsyncMock(return_value=SendResult(success=True, message_id="private"))
+    adapter._send_with_retry = AsyncMock(return_value=SendResult(success=True, message_id="public"))
+
+    if path == "inline":
+        await adapter._dispatch_inline_reply(event)
+    else:
+        monkeypatch.setattr(adapter, "_keep_typing", AsyncMock())
+        await adapter._process_message_background(event, build_session_key(source))
+
+    adapter.send_private_notice.assert_awaited_once()
+    assert adapter.send_private_notice.await_args.kwargs["chat_id"] == "-100"
+    assert adapter.send_private_notice.await_args.kwargs["user_id"] == "u1"
+    assert adapter.send_private_notice.await_args.kwargs["content"] == content
+    adapter._send_with_retry.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_private_restart_reply_raising_private_delivery_uses_neutral_fallback():
+    _runner, adapter = make_restart_runner()
+    source = make_restart_source(chat_id="-100", chat_type="group")
+    event = MessageEvent(text="/restart", source=source, message_id="request-1")
+    adapter.send_private_notice = AsyncMock(side_effect=RuntimeError("private path down"))
+    adapter._send_with_retry = AsyncMock(return_value=SendResult(success=True, message_id="public"))
+
+    await adapter._send_private_reply_or_fallback(event, PrivateReply("private details"))
+
+    adapter.send_private_notice.assert_awaited_once()
+    adapter._send_with_retry.assert_awaited_once()
+    assert adapter._send_with_retry.await_args.kwargs["content"] == t("gateway.restart.command_received")
+    assert "private details" not in adapter._send_with_retry.await_args.kwargs["content"]
 
 
 

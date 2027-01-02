@@ -26,7 +26,7 @@ from agent.i18n import t
 from gateway.agents_listing import record_bg_run, record_job
 from gateway.chat_mute import any_mutes, clear_chat_mute, event_muted, format_remaining, parse_mute_duration, set_chat_mute
 from gateway.config import HomeChannel, Platform, PlatformConfig, persist_home_channel
-from gateway.platforms.base import BasePlatformAdapter, EphemeralReply, is_schedule_kind
+from gateway.platforms.base import BasePlatformAdapter, EphemeralReply, PrivateReply, is_schedule_kind
 from gateway.platforms.base_exec_approval import code_fence
 from gateway.platforms.event import MessageEvent, TextReply
 from gateway.session import AsyncSessionStore, is_single_principal_session
@@ -130,9 +130,10 @@ def _restart_notify_payload(event: MessageEvent) -> dict:
             "chat_id": source.chat_id, "chat_type": source.chat_type}
     if source.delivered_via_upstream_relay is True:
         data["delivered_via_upstream_relay"] = True
-        data.update({k: getattr(source, k) for k in ("user_id", "scope_id") if getattr(source, k)})
+        data.update({k: getattr(source, k) for k in ("scope_id",) if getattr(source, k)})
     optional = (("thread_id", source.thread_id), ("message_id", event.message_id),
-                ("profile", getattr(source, "profile", None)))
+                ("profile", getattr(source, "profile", None)), ("user_id", source.user_id),
+                ("shared_session", source.shared_session))
     data.update({k: v for k, v in optional if v})
     return data
 
@@ -856,7 +857,7 @@ class GatewaySlashCommandsMixin(
             return ""
         if self._restart_requested or self._draining:
             count = self._running_agent_count()
-            return t("gateway.draining", count=count) if count else EphemeralReply(t("gateway.restart.in_progress"))
+            return PrivateReply(t("gateway.draining", count=count) if count else t("gateway.restart.in_progress"), ttl_seconds=0)
 
         # A service manager restarts us; everything else needs a detached helper. Verify that a
         # runnable copy of Hermes exists BEFORE any observable step: a Microsoft Store (MSIX)
@@ -884,10 +885,10 @@ class GatewaySlashCommandsMixin(
                     "install was likely updated or moved while the gateway was running); the "
                     "gateway keeps running")
                 if refusal is None:
-                    return ("⚠️ /restart was not started: this install could not verify a working "
-                            "copy of Hermes to relaunch itself with. The gateway is still up and "
-                            "serving.")
-                return refusal()
+                    return PrivateReply(("⚠️ /restart was not started: this install could not verify a working "
+                                         "copy of Hermes to relaunch itself with. The gateway is still up and "
+                                         "serving."), ttl_seconds=0)
+                return PrivateReply(refusal(), ttl_seconds=0)
 
         async def _write_marker(name: str, build, label: str) -> None:
             try:
@@ -928,7 +929,7 @@ class GatewaySlashCommandsMixin(
         # Idle: teardown is immediate and a RETURNED ack raced the adapter disconnect (lost on a real
         # Bot API round trip, #65057), so deliver it first. Draining: the drain waits, the reply lands.
         from gateway.restart_ack import send_restart_ack
-        ack = t("gateway.draining", count=active_agents) if active_agents else EphemeralReply(t("gateway.restart.restarting"))
+        ack = PrivateReply(t("gateway.draining", count=active_agents) if active_agents else t("gateway.restart.restarting"), ttl_seconds=0)
         sent = not active_agents and await send_restart_ack(self, self._delivery_adapter_for(event.source), event, ack)
         # Under a service manager (systemd/launchd) or Docker/Podman, exit 75 so the supervisor /
         # restart policy restarts us — the detached helper is not used there.
