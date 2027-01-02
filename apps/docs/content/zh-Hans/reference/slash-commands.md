@@ -275,7 +275,7 @@ hermes config set model.aliases.grok x-ai/grok-4
 | `/approve [session\|always]` | 审批并执行待处理的危险命令。`session` 仅为本次会话审批；`always` 添加到永久白名单。 |
 | `/deny [all] [reason]` | 拒绝最早的一条待处理危险命令；`/deny all` 拒绝全部待处理命令。可选的一行理由会转告 agent。 |
 | `/update` | 将 Hermes Agent 更新到最新版本。 |
-| `/restart` | 在排空活动运行后优雅重启 gateway。gateway 重新上线后，会向请求者的聊天/线程发送确认消息。 |
+| `/restart` | 在排空活动运行后优雅重启 gateway。在多人聊天中，Hermes 会尽可能私下向请求者发送重启状态和完成通知。如果无法私下发送或发送失败，聊天中只会显示简短的确认消息。 |
 | `/debug [upload\|local]` | 单独的 `/debug` 只显示隐私说明，不上传任何内容；从消息聊天中调用 `/debug local` 会被拒绝，因为报告无法留在你的机器上；`/debug upload` 上传调试摘要（版本、配置键名、错误计数；不含日志或消息文本）并获取可分享链接。 |
 | `/help [page]` | 显示消息平台帮助；`/help <page>` 分页浏览所有命令和 skill。 |
 | `/<skill-name>` | 按名称调用任意已安装的 skill。 |
